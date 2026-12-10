@@ -37,7 +37,9 @@ export function startLogin(): Promise<{ code?: string; url: string }> {
     let answered = false;
     const onData = (d: Buffer) => {
       out += d.toString();
-      const m = out.match(/one-time code:\s*([A-Z0-9]{4}-[A-Z0-9]{4})/i);
+      console.log('[github sign-in]', d.toString().trim());
+      // gh's wording differs between versions and platforms, so look for any XXXX-XXXX code.
+      const m = out.match(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/);
       if (m && !answered) {
         answered = true;
         state.code = m[1];
@@ -49,6 +51,13 @@ export function startLogin(): Promise<{ code?: string; url: string }> {
     child.stdout.on('data', onData);
     child.stderr.on('data', onData);
     const timer = setTimeout(() => child.kill(), 10 * 60_000);
+    // If no code shows up, report what gh said instead of waiting silently.
+    setTimeout(() => {
+      if (!answered) {
+        answered = true;
+        resolve({ code: undefined, url: state.url, output: out.trim().slice(-400) } as any);
+      }
+    }, 15_000);
     child.on('error', (e) => {
       clearTimeout(timer);
       state.done = true;

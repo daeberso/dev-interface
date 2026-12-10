@@ -165,9 +165,10 @@ async function renderSetup() {
   });
   $('#gh-in')?.addEventListener('click', async () => {
     $('#gh-in').disabled = true;
+    $('#gh-msg').textContent = 'Starting the GitHub sign-in…';
     try {
       const r = await api('/api/github/login', { method: 'POST' });
-      $('#gh-msg').innerHTML = `Your code is <b style="font-size:18px;letter-spacing:.08em">${esc(r.code)}</b>. Enter it on the GitHub page that opened (or <a href="${esc(r.url)}" target="_blank" rel="noopener">open it here</a>) and approve. This page updates when you're done.`;
+      $('#gh-msg').innerHTML = !r.code ? `GitHub did not give a code. What it said: <code>${esc(r.output || 'nothing')}</code>` : `Your code is <b style="font-size:18px;letter-spacing:.08em">${esc(r.code)}</b>. Enter it on the GitHub page that opened (or <a href="${esc(r.url)}" target="_blank" rel="noopener">open it here</a>) and approve. This page updates when you're done.`;
       const poll = setInterval(async () => {
         const st = await api('/api/github/status').catch(() => null);
         if (!st) return;
