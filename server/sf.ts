@@ -9,12 +9,22 @@ export interface CmdResult {
   stderr: string;
 }
 
+// On Windows the Salesforce CLI is a .cmd script, which Node can only start
+// through the shell, so quote each argument ourselves there.
+const IS_WIN = process.platform === 'win32';
+const winQuote = (a: string) => `"${a.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
+function prepare(cmd: string, args: string[]): [string, string[], { shell?: boolean; windowsVerbatimArguments?: boolean }] {
+  if (!IS_WIN) return [cmd, args, {}];
+  return [[cmd, ...args.map(winQuote)].join(' '), [], { shell: true }];
+}
+
 export function run(cmd: string, args: string[], opts: { cwd?: string; timeoutMs?: number } = {}): Promise<CmdResult> {
+  const [file, fileArgs, extra] = prepare(cmd, args);
   return new Promise((resolve) => {
     execFile(
-      cmd,
-      args,
-      { cwd: opts.cwd, timeout: opts.timeoutMs ?? 120_000, maxBuffer: 50 * 1024 * 1024, env: { ...process.env, SF_DISABLE_TELEMETRY: 'true' } },
+      file,
+      fileArgs,
+      { ...extra, cwd: opts.cwd, timeout: opts.timeoutMs ?? 120_000, maxBuffer: 50 * 1024 * 1024, env: { ...process.env, SF_DISABLE_TELEMETRY: 'true' } },
       (err, stdout, stderr) => resolve({ ok: !err, stdout: String(stdout), stderr: String(stderr || (err ? err.message : '')) }),
     );
   });
@@ -55,7 +65,8 @@ export async function listOrgs(): Promise<OrgInfo[]> {
 export function loginWeb(alias: string, sandbox: boolean): Promise<CmdResult> {
   return new Promise((resolve) => {
     const args = ['org', 'login', 'web', '--alias', alias, '--instance-url', sandbox ? 'https://test.salesforce.com' : 'https://login.salesforce.com'];
-    const child = spawn('sf', args, { env: { ...process.env, SF_DISABLE_TELEMETRY: 'true' } });
+    const [file, fileArgs, extra] = prepare('sf', args);
+    const child = spawn(file, fileArgs, { ...extra, env: { ...process.env, SF_DISABLE_TELEMETRY: 'true' } });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d) => (stdout += d));
