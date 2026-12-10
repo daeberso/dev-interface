@@ -1,0 +1,11 @@
+services:
+  dev-interface:
+    build: .
+    ports: ["4100:4100"]
+    env_file: .env
+    volumes:
+      - ./data:/app/data            # projects, activity log, cached org summaries
+      - ${WORKSPACE:-./workspace}:/workspace   # Salesforce project folders the agents work in
+      - ${HOME}/.sf:/root/.sf       # Salesforce CLI logins from this computer
+      - ${HOME}/.sfdx:/root/.sfdx
+      - ${HOME}/.config/gh:/root/.config/gh   # GitHub CLI login

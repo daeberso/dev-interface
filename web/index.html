@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dev Interface</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="shell">
+    <nav class="side" aria-label="Main">
+      <div class="brand">
+        <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect x="1" y="1" width="26" height="26" rx="7" fill="none" stroke="#8FB0FF" stroke-width="2"/><path d="M9 10l-3 4 3 4M19 10l3 4-3 4M15.5 8.5l-3 11" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Dev Interface</span>
+      </div>
+      <div class="project-box">
+        <label for="project-select">Project</label>
+        <select id="project-select"></select>
+      </div>
+      <div class="nav" id="nav">
+        <a href="#/setup" data-view="setup">Project setup</a>
+        <a href="#/org" data-view="org">Org at a glance</a>
+        <a href="#/agents" data-view="agents">Agent workspace</a>
+        <a href="#/pipeline" data-view="pipeline">Pipeline</a>
+      </div>
+      <div class="side-foot" id="side-foot">Running on this computer<br>Production deploys go through Gearset</div>
+    </nav>
+    <main class="main">
+      <header class="top">
+        <div>
+          <div class="muted small" id="top-project"></div>
+          <h1 id="title">Dev Interface</h1>
+        </div>
+      </header>
+      <div id="view"></div>
+    </main>
+  </div>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

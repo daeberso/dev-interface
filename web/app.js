@@ -1,0 +1,351 @@
+// Dev Interface front end: plain JavaScript, no build step.
+const $ = (sel, el = document) => el.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const fmt = (s) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+const when = (iso) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts, body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+const ENVS = [['dev', 'Dev sandbox'], ['qa', 'QA sandbox'], ['uat', 'UAT sandbox'], ['prod', 'Production (read-only)']];
+const STAGES = [['backlog', 'Backlog'], ['refine', 'Refine'], ['build', 'Build'], ['test', 'Test'], ['uat', 'UAT'], ['release', 'Ready for production'], ['done', 'Done']];
+const STAGE_WHERE = { backlog: 'Not started', refine: 'BA agent', build: 'Dev sandbox', test: 'QA sandbox', uat: 'UAT sandbox', release: 'Gearset, after approval', done: 'Released' };
+
+const state = {
+  projects: [],
+  projectId: localStorage.getItem('projectId') || '',
+  env: 'dev',
+  agent: 'coordinator',
+  showCmd: false,
+  busy: false,
+};
+const project = () => state.projects.find((p) => p.id === state.projectId);
+
+// ---- Shell -------------------------------------------------------------------
+async function loadProjects() {
+  state.projects = await api('/api/projects');
+  if (!project()) state.projectId = state.projects[0]?.id || '';
+  const sel = $('#project-select');
+  sel.innerHTML = state.projects.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('') + '<option value="__new">+ New project</option>';
+  sel.value = state.projectId || '__new';
+}
+
+$('#project-select').addEventListener('change', (e) => {
+  if (e.target.value === '__new') {
+    state.projectId = '';
+    location.hash = '#/setup';
+  } else {
+    state.projectId = e.target.value;
+    localStorage.setItem('projectId', state.projectId);
+  }
+  render();
+});
+
+window.addEventListener('hashchange', render);
+
+function render() {
+  const view = (location.hash.replace('#/', '') || (project() ? 'org' : 'setup')).split('?')[0];
+  document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.view === view));
+  $('#top-project').textContent = project()?.name ?? 'New project';
+  const views = { setup: renderSetup, org: renderOrg, agents: renderAgents, pipeline: renderPipeline };
+  const titles = { setup: 'Project setup', org: 'Org at a glance', agents: 'Agent workspace', pipeline: 'Pipeline' };
+  $('#title').textContent = titles[view] ?? 'Dev Interface';
+  if (view !== 'setup' && !project()) {
+    $('#view').innerHTML = `<div class="card stack"><h2>Set up a project first</h2><p class="muted">A project connects your Salesforce orgs, Jira and GitHub.</p><div><a class="btn primary" href="#/setup" style="display:inline-flex;align-items:center;text-decoration:none">Set up a project</a></div></div>`;
+    return;
+  }
+  (views[view] ?? renderOrg)();
+}
+
+// ---- Project setup ---------------------------------------------------------------
+async function renderSetup() {
+  const p = project();
+  const v = $('#view');
+  v.innerHTML = '<div class="card muted">Checking what is connected…</div>';
+  const [health, orgs, statuses] = await Promise.all([
+    api('/api/health').catch(() => ({})),
+    api('/api/orgs').catch(() => []),
+    p ? api(`/api/projects/${p.id}/jira-statuses`).catch(() => []) : Promise.resolve([]),
+  ]);
+  const statusMap = { ...(p?.statusMap ?? {}) };
+  const statusNames = [...new Set([...statuses, ...Object.keys(statusMap)])];
+  if (!statusNames.length) statusNames.push('To Do', 'Refinement', 'In Progress', 'In QA', 'In UAT', 'Ready for Release', 'Done');
+  const pill = (ok, yes, no) => `<span class="pill ${ok ? 'good' : 'bad'}">${ok ? yes : no}</span>`;
+  const orgOptions = (selected) =>
+    '<option value="">Not connected</option>' +
+    orgs.map((o) => `<option value="${esc(o.alias || o.username)}" ${selected && (selected === o.alias || selected === o.username) ? 'selected' : ''}>${esc(o.alias ? `${o.alias} (${o.username})` : o.username)}</option>`).join('');
+
+  v.innerHTML = `
+  <div class="stack">
+    <div class="card stack">
+      <h2>This computer</h2>
+      <div class="grid">
+        <div>Claude ${pill(health.claude, 'Ready', 'Add API key to .env')}</div>
+        <div>Salesforce CLI ${pill(health.salesforceCli, 'Installed', 'Not installed')}</div>
+        <div>GitHub CLI ${pill(health.github, 'Signed in', 'Run gh auth login')}</div>
+        <div>Jira ${pill(health.jira, 'Connected', 'Add token to .env')}</div>
+      </div>
+    </div>
+    <form id="setup-form" class="stack">
+      <div class="card stack">
+        <h2>Project</h2>
+        <div class="grid">
+          <div class="field"><label for="f-name">Project name</label><input id="f-name" required value="${esc(p?.name)}" placeholder="Sales Cloud refresh"></div>
+          <div class="field"><label for="f-jira">Jira project key</label><input id="f-jira" value="${esc(p?.jiraKey)}" placeholder="SCR"></div>
+          <div class="field"><label for="f-gh">GitHub repo</label><input id="f-gh" value="${esc(p?.githubRepo)}" placeholder="your-org/sales-cloud"></div>
+          <div class="field"><label for="f-path">Folder on this computer</label><input id="f-path" value="${esc(p?.repoPath)}" placeholder="/Users/you/code/sales-cloud"><span class="hint">Where the Salesforce project is cloned. Agents work here.</span></div>
+        </div>
+      </div>
+      <div class="card stack">
+        <h2>Salesforce environments</h2>
+        <p class="muted" style="margin:0">Pick an org you have already connected, or connect a new one. Connecting opens the Salesforce login page in your browser.</p>
+        <div class="grid">
+          ${ENVS.map(([env, label]) => `
+            <div class="field">
+              <label for="org-${env}">${label}</label>
+              <select id="org-${env}">${orgOptions(p?.orgs?.[env])}</select>
+              <button type="button" class="btn small" data-connect="${env}">Connect a new ${env === 'prod' ? 'production org' : 'sandbox'}</button>
+            </div>`).join('')}
+        </div>
+        <div id="connect-msg"></div>
+      </div>
+      <div class="card stack">
+        <h2>Map your Jira statuses to SDLC stages</h2>
+        <p class="muted" style="margin:0">${p?.jiraKey && health.jira ? 'These are the statuses in your Jira project.' : 'Connect Jira and save the project to load your real statuses.'}</p>
+        <div class="scroll-x"><table class="t"><thead><tr><th scope="col" style="width:50%">Jira status</th><th scope="col" style="width:50%">SDLC stage</th></tr></thead><tbody>
+          ${statusNames.map((s, i) => `<tr><th scope="row">${esc(s)}</th><td><select data-status="${esc(s)}" aria-label="Stage for ${esc(s)}">${STAGES.map(([id, l]) => `<option value="${id}" ${(statusMap[s] ?? guessStage(s)) === id ? 'selected' : ''}>${l}</option>`).join('')}</select></td></tr>`).join('')}
+        </tbody></table></div>
+      </div>
+      <div class="row" style="justify-content:flex-end"><span id="save-msg" class="muted"></span><button class="btn primary" type="submit">${p ? 'Save changes' : 'Create project'}</button></div>
+    </form>
+  </div>`;
+
+  v.querySelectorAll('[data-connect]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      const env = b.dataset.connect;
+      const alias = prompt('Name for this org (used by the agents), for example sales-dev', `${(p?.jiraKey || 'proj').toLowerCase()}-${env}`);
+      if (!alias) return;
+      $('#connect-msg').innerHTML = '<div class="notice">Finish logging in to Salesforce in the browser window that just opened…</div>';
+      try {
+        await api('/api/orgs/login', { method: 'POST', body: { alias, sandbox: env !== 'prod' } });
+        $('#connect-msg').innerHTML = `<span class="pill good">Connected ${esc(alias)}</span>`;
+        const sel = $(`#org-${env}`);
+        sel.insertAdjacentHTML('beforeend', `<option value="${esc(alias)}">${esc(alias)}</option>`);
+        sel.value = alias;
+      } catch (e) {
+        $('#connect-msg').innerHTML = `<div class="notice bad">${esc(e.message)}</div>`;
+      }
+    }),
+  );
+
+  $('#setup-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = {
+      name: $('#f-name').value.trim(),
+      jiraKey: $('#f-jira').value.trim(),
+      githubRepo: $('#f-gh').value.trim(),
+      repoPath: $('#f-path').value.trim(),
+      orgs: Object.fromEntries(ENVS.map(([env]) => [env, $(`#org-${env}`).value]).filter(([, a]) => a)),
+      statusMap: Object.fromEntries([...v.querySelectorAll('[data-status]')].map((s) => [s.dataset.status, s.value])),
+    };
+    try {
+      const saved = p ? await api(`/api/projects/${p.id}`, { method: 'PUT', body }) : await api('/api/projects', { method: 'POST', body });
+      state.projectId = saved.id;
+      localStorage.setItem('projectId', saved.id);
+      await loadProjects();
+      if (!p) location.hash = '#/org';
+      else { $('#save-msg').textContent = 'Saved'; render(); }
+    } catch (err) {
+      $('#save-msg').textContent = err.message;
+    }
+  });
+}
+
+function guessStage(s) {
+  const t = s.toLowerCase();
+  if (/done|closed|released|resolved/.test(t)) return 'done';
+  if (/release|deploy|ready for prod/.test(t)) return 'release';
+  if (/uat|acceptance/.test(t)) return 'uat';
+  if (/qa|test|review/.test(t)) return 'test';
+  if (/progress|dev|build/.test(t)) return 'build';
+  if (/refine|analysis|grooming/.test(t)) return 'refine';
+  return 'backlog';
+}
+
+// ---- Org at a glance -------------------------------------------------------------
+async function renderOrg() {
+  const p = project();
+  const v = $('#view');
+  const connected = ENVS.filter(([env]) => p.orgs?.[env]);
+  if (!connected.length) {
+    v.innerHTML = `<div class="card stack"><h2>No orgs connected yet</h2><p class="muted">Connect at least one Salesforce environment in <a href="#/setup">Project setup</a>.</p></div>`;
+    return;
+  }
+  if (!p.orgs[state.env]) state.env = connected[0][0];
+  const chips = connected.map(([env, label]) => `<button class="chip ${state.env === env ? 'on' : ''}" data-env="${env}" aria-pressed="${state.env === env}">${label}</button>`).join('');
+  v.innerHTML = `<div class="stack"><div class="row" style="justify-content:space-between"><div class="chips" role="group" aria-label="Environment">${chips}</div><button class="btn primary" id="refresh">Read the org now</button></div><div id="glance"><div class="card muted">Loading…</div></div></div>`;
+  v.querySelectorAll('[data-env]').forEach((b) => b.addEventListener('click', () => { state.env = b.dataset.env; renderOrg(); }));
+  $('#refresh').addEventListener('click', async () => {
+    $('#refresh').disabled = true;
+    $('#glance').innerHTML = '<div class="card muted">Reading metadata from the org and asking Claude to summarise it. This usually takes under a minute…</div>';
+    try { showGlance(await api(`/api/projects/${p.id}/glance/${state.env}`, { method: 'POST' })); }
+    catch (e) { $('#glance').innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+    $('#refresh').disabled = false;
+  });
+  const g = await api(`/api/projects/${p.id}/glance/${state.env}`).catch(() => null);
+  if (g) showGlance(g);
+  else $('#glance').innerHTML = `<div class="card stack"><h2>Not read yet</h2><p class="muted" style="margin:0">Press "Read the org now" to pull this org's metadata and get a plain-language summary.</p></div>`;
+}
+
+function showGlance(g) {
+  const f = g.facts;
+  const s = g.summary;
+  const inactive = f.flows.filter((x) => !x.active).length;
+  const activeTriggers = f.triggers.filter((t) => t.active).length;
+  $('#glance').innerHTML = `
+  <div class="stack">
+    <div class="card stack" style="gap:10px">
+      <div style="font-size:12px;font-weight:600;color:var(--accent);text-transform:uppercase;letter-spacing:.06em">In plain words · read ${esc(when(f.collectedAt))}</div>
+      ${s ? `<p style="margin:0;font-size:17px;line-height:1.6;max-width:900px">${esc(s.overview)}</p>` : `<div class="notice">Claude could not summarise this org: ${esc(g.summaryError)}</div>`}
+      <div><a class="btn small" href="#/agents" id="ask-ba" style="display:inline-flex;align-items:center;text-decoration:none">Ask the BA agent about this org</a></div>
+    </div>
+    <div class="grid">
+      <div class="stat"><div class="muted small">Custom objects</div><div class="n">${f.customObjects.length}</div></div>
+      <div class="stat"><div class="muted small">Flows</div><div class="n">${f.flows.length}</div><div class="small" style="color:${inactive ? 'var(--warn)' : 'var(--muted)'}">${inactive} inactive</div></div>
+      <div class="stat"><div class="muted small">Apex classes</div><div class="n">${f.apexClassCount}</div><div class="small muted">${f.orgCoveragePercent != null ? `${f.orgCoveragePercent}% test coverage` : 'Coverage not available'}</div></div>
+      <div class="stat"><div class="muted small">Triggers</div><div class="n">${f.triggers.length}</div><div class="small muted">${activeTriggers} active</div></div>
+      <div class="stat"><div class="muted small">Named credentials</div><div class="n">${f.namedCredentials.length}</div><div class="small muted">External connections</div></div>
+    </div>
+    ${s ? `<div class="two">
+      <div class="card"><h2>Key areas</h2>${s.keyAreas.map((k) => `<div class="list-item"><b>${esc(k.name)}</b><div class="muted" style="margin-top:2px">${esc(k.description)}</div></div>`).join('')}</div>
+      <div class="card"><h2>Things to know before changing it</h2><ul style="padding-left:20px;line-height:1.5;display:flex;flex-direction:column;gap:8px">${s.thingsToKnow.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>
+    </div>` : ''}
+    <div class="card"><h2>Recent setup changes</h2>${f.recentChanges.length ? f.recentChanges.map((c) => `<div class="list-item"><div>${esc(c.what)}</div><div class="muted small">${esc(c.who ?? '')} · ${esc(when(c.when))}</div></div>`).join('') : '<p class="muted">None found.</p>'}</div>
+    ${f.errors.length ? `<details class="card"><summary>Some details could not be read (${f.errors.length})</summary><ul>${f.errors.map((e) => `<li class="small muted">${esc(e)}</li>`).join('')}</ul></details>` : ''}
+  </div>`;
+  $('#ask-ba').addEventListener('click', () => { state.agent = 'ba'; });
+}
+
+// ---- Agent workspace ----------------------------------------------------------------
+const histKey = () => `chat:${state.projectId}:${state.agent}`;
+const loadHist = () => JSON.parse(localStorage.getItem(histKey()) || '[]');
+const saveHist = (h) => localStorage.setItem(histKey(), JSON.stringify(h.slice(-100)));
+let agentsCache = null;
+
+async function renderAgents() {
+  const p = project();
+  agentsCache ??= await api('/api/agents');
+  const a = agentsCache.find((x) => x.id === state.agent) ?? agentsCache[0];
+  $('#view').innerHTML = `
+  <div class="agents">
+    <div class="agent-list"><div class="muted small" style="font-weight:600;text-transform:uppercase;letter-spacing:.06em;padding:6px 8px">Agents</div>
+      ${agentsCache.map((x) => `<button class="agent-btn ${x.id === a.id ? 'on' : ''}" data-agent="${x.id}"><b>${esc(x.name)}</b><span>${esc(x.summary)}</span></button>`).join('')}
+    </div>
+    <div class="chat">
+      <div class="chat-head"><div><div style="font-weight:700;font-size:17px">${esc(a.name)} agent</div><div class="muted small">${esc(a.summary)}</div></div><button class="btn small" id="reset">Start over</button></div>
+      <div class="msgs" id="msgs" aria-live="polite"></div>
+      <form class="composer" id="composer"><label for="ask" class="sr-only">Message the agent</label><textarea id="ask" rows="1" placeholder="Ask a question or describe a change"></textarea><button class="btn primary" id="send">Send</button></form>
+    </div>
+    <div class="activity"><div class="row" style="justify-content:space-between"><h2 style="margin:0;font-size:15px">What it's doing</h2><button class="btn small" id="cmd">${state.showCmd ? 'Hide commands' : 'Show commands'}</button></div><div id="acts" class="stack" style="gap:10px"></div></div>
+  </div>`;
+
+  document.querySelectorAll('[data-agent]').forEach((b) => b.addEventListener('click', () => { state.agent = b.dataset.agent; renderAgents(); }));
+  $('#cmd').addEventListener('click', () => { state.showCmd = !state.showCmd; renderAgents(); });
+  $('#reset').addEventListener('click', async () => {
+    await api(`/api/projects/${p.id}/agents/${state.agent}/reset`, { method: 'POST' });
+    saveHist([]);
+    renderAgents();
+  });
+  $('#ask').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#composer').requestSubmit(); } });
+  $('#composer').addEventListener('submit', (e) => { e.preventDefault(); send(); });
+  drawMsgs(loadHist());
+  const acts = await api(`/api/projects/${p.id}/activity?role=${state.agent}`).catch(() => []);
+  acts.reverse().forEach(addAct);
+}
+
+function drawMsgs(hist, typing) {
+  const el = $('#msgs');
+  if (!el) return;
+  el.innerHTML = (hist.length ? '' : '<p class="muted">No messages yet. Ask this agent something to get started.</p>') +
+    hist.map((m) => `<div class="msg ${m.me ? 'me' : 'it'}">${fmt(m.text)}</div>`).join('') +
+    (typing ? '<div class="typing">Working…</div>' : '');
+  el.scrollTop = el.scrollHeight;
+}
+
+function addAct(a) {
+  const el = $('#acts');
+  if (!el) return;
+  el.insertAdjacentHTML('afterbegin', `<div class="act"><div class="when">${esc(when(a.at ?? new Date().toISOString()))}</div><div>${esc(a.text)}</div>${state.showCmd && a.detail ? `<code>${esc(a.detail)}</code>` : ''}</div>`);
+}
+
+async function send() {
+  const text = $('#ask').value.trim();
+  if (!text || state.busy) return;
+  const p = project();
+  const role = state.agent;
+  const hist = loadHist();
+  hist.push({ me: true, text });
+  saveHist(hist);
+  $('#ask').value = '';
+  state.busy = true;
+  $('#send').disabled = true;
+  drawMsgs(hist, true);
+
+  try {
+    const res = await fetch(`/api/projects/${p.id}/agents/${role}/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+    if (!res.ok || !res.body) throw new Error((await res.json().catch(() => ({}))).error || 'The agent could not start.');
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const line = buf.slice(0, i).replace(/^data: /, '');
+        buf = buf.slice(i + 2);
+        const ev = JSON.parse(line);
+        if (ev.type === 'text') hist.push({ me: false, text: ev.text });
+        if (ev.type === 'error') hist.push({ me: false, text: `Something went wrong: ${ev.message}` });
+        if (ev.type === 'activity' && state.agent === role) addAct(ev);
+        saveHist(hist);
+        if (state.agent === role) drawMsgs(hist, ev.type !== 'done' && ev.type !== 'error');
+      }
+    }
+  } catch (e) {
+    hist.push({ me: false, text: `Something went wrong: ${e.message}` });
+    saveHist(hist);
+  }
+  state.busy = false;
+  if ($('#send')) $('#send').disabled = false;
+  if (state.agent === role) drawMsgs(hist);
+}
+
+// ---- Pipeline -------------------------------------------------------------------------
+async function renderPipeline() {
+  const p = project();
+  const v = $('#view');
+  v.innerHTML = '<div class="card muted">Loading tickets from Jira…</div>';
+  try {
+    const data = await api(`/api/projects/${p.id}/pipeline`);
+    if (!data.connected) {
+      v.innerHTML = `<div class="card stack"><h2>Jira is not connected</h2><p class="muted" style="margin:0">Add your Jira details to the .env file and a Jira project key in <a href="#/setup">Project setup</a>.</p></div>`;
+      return;
+    }
+    v.innerHTML = `<div class="stack"><p class="muted" style="margin:0">Open tickets and anything finished in the last 14 days, by stage. Production releases go through Gearset after a named approver signs off.</p>
+    <div class="scroll-x"><div class="board">${STAGES.map(([id, label]) => {
+      const items = data.issues.filter((i) => i.stage === id);
+      return `<div class="col"><div><b>${label}</b> <span class="muted small">${items.length}</span><div class="muted small">${STAGE_WHERE[id]}</div></div>${items.map((i) => `<a class="ticket" target="_blank" rel="noopener" href="${esc(data.jiraUrl)}/browse/${esc(i.key)}"><div class="key">${esc(i.key)}</div><div style="margin-top:4px;font-weight:500;line-height:1.4">${esc(i.summary)}</div><div class="muted small" style="margin-top:6px">${esc(i.status)}${i.assignee ? ' · ' + esc(i.assignee) : ''}</div></a>`).join('')}</div>`;
+    }).join('')}</div></div></div>`;
+  } catch (e) {
+    v.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`;
+  }
+}
+
+await loadProjects();
+render();

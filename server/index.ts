@@ -1,0 +1,167 @@
+import 'dotenv/config';
+import express, { type Request, type Response } from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as store from './store.ts';
+import * as sf from './sf.ts';
+import * as jira from './jira.ts';
+import { ROLES, ROLE_DEFS, runAgent, ask, type Role } from './agents.ts';
+
+const app = express();
+app.use(express.json({ limit: '1mb' }));
+const webDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
+app.use(express.static(webDir));
+
+const wrap = (fn: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response) =>
+  fn(req, res).catch((e) => res.status(e?.status ?? 500).json({ error: String(e?.message ?? e) }));
+
+async function mustProject(req: Request): Promise<store.Project> {
+  const p = await store.getProject(String(req.params.id));
+  if (!p) throw Object.assign(new Error('Project not found'), { status: 404 });
+  return p;
+}
+
+// ---- Health: what's installed and connected ----------------------------------
+app.get('/api/health', wrap(async (_req, res) => {
+  const [sfOk, ghOk] = await Promise.all([sf.sfInstalled(), sf.run('gh', ['auth', 'status'], { timeoutMs: 20_000 }).then((r) => r.ok)]);
+  res.json({
+    claude: Boolean(process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_USE_BEDROCK || process.env.CLAUDE_CODE_USE_VERTEX),
+    salesforceCli: sfOk,
+    github: ghOk,
+    jira: jira.jiraConfigured(),
+  });
+}));
+
+// ---- Salesforce orgs ------------------------------------------------------------
+app.get('/api/orgs', wrap(async (_req, res) => res.json(await sf.listOrgs())));
+
+app.post('/api/orgs/login', wrap(async (req, res) => {
+  const alias = String(req.body.alias ?? '').trim();
+  if (!/^[A-Za-z0-9_.-]{1,40}$/.test(alias)) return res.status(400).json({ error: 'Use letters, numbers, dots, dashes or underscores for the name.' });
+  const r = await sf.loginWeb(alias, req.body.sandbox !== false);
+  if (!r.ok) return res.status(400).json({ error: (r.stderr || r.stdout).slice(0, 400) || 'Login did not finish.' });
+  res.json({ ok: true });
+}));
+
+// ---- Projects -------------------------------------------------------------------
+app.get('/api/projects', wrap(async (_req, res) => res.json(await store.listProjects())));
+
+app.post('/api/projects', wrap(async (req, res) => {
+  const b = req.body ?? {};
+  if (!b.name) return res.status(400).json({ error: 'Give the project a name.' });
+  const p = await store.createProject({
+    name: String(b.name),
+    repoPath: String(b.repoPath ?? ''),
+    githubRepo: String(b.githubRepo ?? ''),
+    jiraKey: String(b.jiraKey ?? '').toUpperCase(),
+    orgs: b.orgs ?? {},
+    statusMap: b.statusMap ?? {},
+  });
+  res.json(p);
+}));
+
+app.put('/api/projects/:id', wrap(async (req, res) => {
+  await mustProject(req);
+  const b = req.body ?? {};
+  const patch: Partial<store.Project> = {};
+  for (const k of ['name', 'repoPath', 'githubRepo', 'jiraKey', 'orgs', 'statusMap'] as const) if (b[k] !== undefined) (patch as any)[k] = b[k];
+  res.json(await store.updateProject(String(req.params.id), patch));
+}));
+
+app.get('/api/projects/:id/jira-statuses', wrap(async (req, res) => {
+  const p = await mustProject(req);
+  res.json(p.jiraKey && jira.jiraConfigured() ? await jira.listStatuses(p.jiraKey) : []);
+}));
+
+// ---- Org at a glance -------------------------------------------------------------
+interface Glance {
+  facts: sf.OrgFacts;
+  summary: { overview: string; keyAreas: { name: string; description: string }[]; thingsToKnow: string[] } | null;
+  summaryError?: string;
+}
+
+app.get('/api/projects/:id/glance/:env', wrap(async (req, res) => {
+  const p = await mustProject(req);
+  const env = String(req.params.env) as store.EnvName;
+  const cached = await store.readCache<Glance>(`glance-${p.id}-${env}.json`);
+  res.json(cached ?? null);
+}));
+
+app.post('/api/projects/:id/glance/:env', wrap(async (req, res) => {
+  const p = await mustProject(req);
+  const env = String(req.params.env) as store.EnvName;
+  const alias = p.orgs[env];
+  if (!alias) return res.status(400).json({ error: `No org is connected for ${env.toUpperCase()} yet. Connect one in Project setup.` });
+
+  const facts = await sf.collectOrgFacts(alias);
+  let summary: Glance['summary'] = null;
+  let summaryError: string | undefined;
+  try {
+    const prompt = `You are explaining a Salesforce org to a business analyst who does not write code.
+Here are facts collected from the org as JSON:
+${JSON.stringify({ ...facts, flows: facts.flows.slice(0, 200), customObjects: facts.customObjects.slice(0, 300) })}
+
+Reply with JSON only, no code fence, in this shape:
+{"overview": "3 to 5 plain sentences on what this org appears to be used for and how work flows through it",
+ "keyAreas": [{"name": "an object or process", "description": "one plain sentence"}],  (4 to 6 items)
+ "thingsToKnow": ["one plain sentence each on risks someone should know before changing the org, such as several automations on one object, inactive flows, low test coverage"]}  (3 to 6 items)
+Only state what the facts support. If something is a guess from names, say "appears to".`;
+    const raw = await ask(prompt, p.repoPath);
+    summary = JSON.parse(raw.replace(/^```(json)?\s*|\s*```$/g, ''));
+  } catch (e: any) {
+    summaryError = String(e?.message ?? e);
+  }
+  const glance: Glance = { facts, summary, summaryError };
+  await store.writeCache(`glance-${p.id}-${env}.json`, glance);
+  await store.logActivity({ projectId: p.id, role: 'ba', text: `Refreshed Org at a glance for ${env.toUpperCase()}` });
+  res.json(glance);
+}));
+
+// ---- Pipeline ------------------------------------------------------------------------
+app.get('/api/projects/:id/pipeline', wrap(async (req, res) => {
+  const p = await mustProject(req);
+  if (!jira.jiraConfigured() || !p.jiraKey) return res.json({ connected: false, issues: [] });
+  const issues = await jira.searchIssues(`project = "${p.jiraKey}" AND (statusCategory != Done OR updated >= -14d) ORDER BY updated DESC`, 100);
+  res.json({
+    connected: true,
+    jiraUrl: (process.env.JIRA_BASE_URL ?? '').replace(/\/+$/, ''),
+    issues: issues.map((i) => ({ ...i, stage: p.statusMap[i.status] ?? 'backlog' })),
+  });
+}));
+
+// ---- Agents ------------------------------------------------------------------------
+app.get('/api/agents', (_req, res) => res.json(ROLES.map((r) => ({ id: r, name: ROLE_DEFS[r].name, summary: ROLE_DEFS[r].summary }))));
+
+app.get('/api/projects/:id/activity', wrap(async (req, res) => {
+  await mustProject(req);
+  res.json(await store.recentActivity(String(req.params.id), req.query.role ? String(req.query.role) : undefined));
+}));
+
+app.post('/api/projects/:id/agents/:role/reset', wrap(async (req, res) => {
+  const p = await mustProject(req);
+  const sessions = { ...p.sessions };
+  delete sessions[String(req.params.role)];
+  await store.updateProject(p.id, { sessions });
+  res.json({ ok: true });
+}));
+
+// Streams the agent's reply as Server-Sent Events.
+app.post('/api/projects/:id/agents/:role/messages', wrap(async (req, res) => {
+  const p = await mustProject(req);
+  const role = String(req.params.role) as Role;
+  if (!ROLES.includes(role)) return res.status(404).json({ error: 'Unknown agent' });
+  const message = String(req.body?.text ?? '').trim();
+  if (!message) return res.status(400).json({ error: 'Write a message first.' });
+
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+  const abort = new AbortController();
+  res.on('close', () => abort.abort());
+  await store.logActivity({ projectId: p.id, role, text: `You asked: ${message.slice(0, 140)}` });
+  await runAgent(p, role, message, (e) => res.write(`data: ${JSON.stringify(e)}\n\n`), abort.signal);
+  res.end();
+}));
+
+app.get(/^\/(?!api\/).*/, (_req, res) => res.sendFile(path.join(webDir, 'index.html')));
+
+const port = Number(process.env.PORT ?? 4100);
+app.listen(port, () => console.log(`Dev Interface is running at http://localhost:${port}`));
