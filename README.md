@@ -42,7 +42,11 @@ cp .env.example .env
 
 Open `.env` and fill in:
 
-- `ANTHROPIC_API_KEY`: from https://console.anthropic.com (Settings, API keys).
+- Claude access, one of:
+  - **Browser sign-in, no key:** install the `ant` CLI from the Claude Console's "Your own machine" option and run `ant auth login`. Leave `ANTHROPIC_API_KEY` empty.
+  - **API key:** set `ANTHROPIC_API_KEY` from https://console.anthropic.com.
+
+  Either way, usage is billed to your Claude Console organization, not to a claude.ai seat.
 - `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`: create a token at https://id.atlassian.com/manage-profile/security/api-tokens.
 
 ## Running it

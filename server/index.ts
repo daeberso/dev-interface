@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import path from 'node:path';
+import os from 'node:os';
+import { existsSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as store from './store.ts';
 import * as sf from './sf.ts';
@@ -21,11 +23,22 @@ async function mustProject(req: Request): Promise<store.Project> {
   return p;
 }
 
+// Claude can use an API key from .env, a cloud provider, or a browser sign-in
+// made with the `ant auth login` command (no key needed). All are API billing.
+function claudeSignedIn(): boolean {
+  if (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_PROFILE) return true;
+  if (process.env.CLAUDE_CODE_USE_BEDROCK || process.env.CLAUDE_CODE_USE_VERTEX || process.env.CLAUDE_CODE_USE_FOUNDRY) return true;
+  const dir = process.env.ANTHROPIC_CONFIG_DIR
+    ?? (process.platform === 'win32' ? path.join(process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'), 'Anthropic') : path.join(os.homedir(), '.config', 'anthropic'));
+  const creds = path.join(dir, 'credentials');
+  return existsSync(creds) && readdirSync(creds).some((f) => f.endsWith('.json'));
+}
+
 // ---- Health: what's installed and connected ----------------------------------
 app.get('/api/health', wrap(async (_req, res) => {
   const [sfOk, ghOk] = await Promise.all([sf.sfInstalled(), sf.run('gh', ['auth', 'status'], { timeoutMs: 20_000 }).then((r) => r.ok)]);
   res.json({
-    claude: Boolean(process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_USE_BEDROCK || process.env.CLAUDE_CODE_USE_VERTEX),
+    claude: claudeSignedIn(),
     salesforceCli: sfOk,
     github: ghOk,
     jira: jira.jiraConfigured(),

@@ -84,7 +84,7 @@ async function renderSetup() {
     <div class="card stack">
       <h2>This computer</h2>
       <div class="grid">
-        <div>Claude ${pill(health.claude, 'Ready', 'Add API key to .env')}</div>
+        <div>Claude ${pill(health.claude, 'Ready', 'Sign in with ant or add a key')}</div>
         <div>Salesforce CLI ${pill(health.salesforceCli, 'Installed', 'Not installed')}</div>
         <div>GitHub CLI ${pill(health.github, 'Signed in', 'Run gh auth login')}</div>
         <div>Jira ${pill(health.jira, 'Connected', 'Add token to .env')}</div>
