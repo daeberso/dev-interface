@@ -9,6 +9,7 @@ import * as sf from './sf.ts';
 import * as jira from './jira.ts';
 import { readSettings, writeSettings } from './settings.ts';
 import * as claude from './claude.ts';
+import * as github from './github.ts';
 import { ROLES, ROLE_DEFS, runAgent, ask, type Role } from './agents.ts';
 
 const app = express();
@@ -38,7 +39,7 @@ function claudeSignedIn(): boolean {
 
 // ---- Health: what's installed and connected ----------------------------------
 app.get('/api/health', wrap(async (_req, res) => {
-  const [sfOk, ghOk] = await Promise.all([sf.sfInstalled(), sf.run('gh', ['auth', 'status'], { timeoutMs: 20_000 }).then((r) => r.ok)]);
+  const [sfOk, ghOk] = await Promise.all([sf.sfInstalled(), github.ghStatus().then((g) => g.signedIn)]);
   res.json({
     claude: claudeSignedIn(),
     salesforceCli: sfOk,
@@ -70,6 +71,15 @@ app.post('/api/claude/login', wrap(async (_req, res) => {
 
 app.post('/api/claude/logout', wrap(async (_req, res) => {
   await claude.antLogout();
+  res.json({ ok: true });
+}));
+
+app.get('/api/github/status', wrap(async (_req, res) => res.json({ ...(await github.ghStatus()), login: github.loginProgress() })));
+
+app.post('/api/github/login', wrap(async (_req, res) => res.json(await github.startLogin())));
+
+app.post('/api/github/logout', wrap(async (_req, res) => {
+  await github.logout();
   res.json({ ok: true });
 }));
 

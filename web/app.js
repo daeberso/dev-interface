@@ -66,10 +66,11 @@ async function renderSetup() {
   const p = project();
   const v = $('#view');
   v.innerHTML = '<div class="card muted">Checking what is connected…</div>';
-  const [health, settings, claudeSt, orgs, statuses] = await Promise.all([
+  const [health, settings, claudeSt, ghSt, orgs, statuses] = await Promise.all([
     api('/api/health').catch(() => ({})),
     api('/api/settings').catch(() => ({})),
     api('/api/claude/status').catch(() => ({})),
+    api('/api/github/status').catch(() => ({})),
     api('/api/orgs').catch(() => []),
     p ? api(`/api/projects/${p.id}/jira-statuses`).catch(() => []) : Promise.resolve([]),
   ]);
@@ -119,7 +120,7 @@ async function renderSetup() {
       </div>
       <div class="grid">
         <div>Salesforce CLI ${pill(health.salesforceCli, 'Installed', 'Not installed')}</div>
-        <div>GitHub CLI ${pill(health.github, 'Signed in', 'Run gh auth login')}</div>
+        <div class="stack" style="gap:8px"><div class="row"><b>GitHub</b> ${pill(ghSt.signedIn, 'Connected', 'Not connected')}</div>${githubBox(ghSt)}</div>
       </div>
     </div>
     <form id="setup-form" class="stack">
@@ -162,6 +163,20 @@ async function renderSetup() {
     await api('/api/settings', { method: 'POST', body: { ANTHROPIC_API_KEY: key } });
     renderSetup();
   });
+  $('#gh-in')?.addEventListener('click', async () => {
+    $('#gh-in').disabled = true;
+    try {
+      const r = await api('/api/github/login', { method: 'POST' });
+      $('#gh-msg').innerHTML = `Your code is <b style="font-size:18px;letter-spacing:.08em">${esc(r.code)}</b>. Enter it on the GitHub page that opened (or <a href="${esc(r.url)}" target="_blank" rel="noopener">open it here</a>) and approve. This page updates when you're done.`;
+      const poll = setInterval(async () => {
+        const st = await api('/api/github/status').catch(() => null);
+        if (!st) return;
+        if (st.signedIn) { clearInterval(poll); renderSetup(); }
+        else if (!st.login?.running) { clearInterval(poll); $('#gh-msg').textContent = st.login?.message || 'Sign-in did not finish. Try again.'; $('#gh-in').disabled = false; }
+      }, 3000);
+    } catch (e) { $('#gh-msg').textContent = e.message; $('#gh-in').disabled = false; }
+  });
+  $('#gh-out')?.addEventListener('click', async () => { await api('/api/github/logout', { method: 'POST' }); renderSetup(); });
   $('#claude-in')?.addEventListener('click', async () => {
     $('#claude-in').disabled = true;
     $('#claude-msg').textContent = 'Finish signing in on the page that just opened in your browser…';
@@ -229,6 +244,12 @@ async function renderSetup() {
       $('#save-msg').textContent = err.message;
     }
   });
+}
+
+function githubBox(g) {
+  if (g.signedIn) return `<div class="row"><span class="muted">Signed in${g.account ? ' as ' + esc(g.account) : ''}.</span><button type="button" class="btn small" id="gh-out">Sign out</button></div>`;
+  if (g.installed) return `<div class="stack" style="gap:6px"><div><button type="button" class="btn primary" id="gh-in">Sign in to GitHub</button></div><span class="small muted" id="gh-msg">Gives the agents access to your repos so they can open pull requests.</span></div>`;
+  return `<div class="small muted">Install the GitHub CLI on this computer to sign in (see the README).</div>`;
 }
 
 function claudeBox(c) {
