@@ -47,7 +47,18 @@ Open `.env` and fill in:
   - **API key:** set `ANTHROPIC_API_KEY` from https://console.anthropic.com.
 
   Either way, usage is billed to your Claude Console organization, not to a claude.ai seat.
-- `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`: create a token at https://id.atlassian.com/manage-profile/security/api-tokens.
+- Jira access, one of:
+  - **Sign in to Jira (recommended):** register an app once (below), put its `ATLASSIAN_CLIENT_ID` and `ATLASSIAN_CLIENT_SECRET` in `.env`, then press "Sign in to Jira" in Project setup. Each person signs in with their own Atlassian account.
+  - **API token:** set `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN` (create a token at https://id.atlassian.com/manage-profile/security/api-tokens).
+
+### Registering the Jira sign-in app (once, about 5 minutes)
+
+1. Go to https://developer.atlassian.com/console/myapps/ and choose **Create**, then **OAuth 2.0 integration**. Name it "Dev Interface".
+2. Under **Permissions**, add **Jira API** and turn on these scopes: `read:jira-work`, `write:jira-work`, `read:jira-user`.
+3. Under **Authorization**, set the callback URL to `http://localhost:4100/api/jira/callback`.
+4. Under **Settings**, copy the **Client ID** and **Secret** into `.env`.
+
+If your company restricts third-party Atlassian apps, a Jira admin may need to allow it.
 
 ## Running it
 

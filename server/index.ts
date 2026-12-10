@@ -42,7 +42,31 @@ app.get('/api/health', wrap(async (_req, res) => {
     salesforceCli: sfOk,
     github: ghOk,
     jira: jira.jiraConfigured(),
+    jiraDetail: jira.jiraStatus(),
   });
+}));
+
+// ---- Jira sign-in (Atlassian OAuth) ---------------------------------------------
+const jiraRedirect = (req: Request) => `${req.protocol}://${req.get('host')}/api/jira/callback`;
+
+app.get('/api/jira/login', (req, res) => {
+  if (!jira.oauthAvailable()) return res.status(400).send('Jira sign-in is not set up. Add ATLASSIAN_CLIENT_ID and ATLASSIAN_CLIENT_SECRET to .env (see README).');
+  res.redirect(jira.authorizeUrl(jiraRedirect(req)));
+});
+
+app.get('/api/jira/callback', async (req, res) => {
+  try {
+    if (req.query.error) throw new Error(String(req.query.error_description ?? req.query.error));
+    await jira.finishSignIn(String(req.query.code ?? ''), String(req.query.state ?? ''), jiraRedirect(req));
+    res.redirect('/#/setup');
+  } catch (e: any) {
+    res.status(400).send(`<p style="font-family:sans-serif">${String(e.message).replace(/</g, '&lt;')}</p><p><a href="/#/setup">Back to Project setup</a></p>`);
+  }
+});
+
+app.post('/api/jira/logout', wrap(async (_req, res) => {
+  await jira.signOut();
+  res.json({ ok: true });
 }));
 
 // ---- Salesforce orgs ------------------------------------------------------------
@@ -137,7 +161,7 @@ app.get('/api/projects/:id/pipeline', wrap(async (req, res) => {
   const issues = await jira.searchIssues(`project = "${p.jiraKey}" AND (statusCategory != Done OR updated >= -14d) ORDER BY updated DESC`, 100);
   res.json({
     connected: true,
-    jiraUrl: (process.env.JIRA_BASE_URL ?? '').replace(/\/+$/, ''),
+    jiraUrl: jira.siteUrl(),
     issues: issues.map((i) => ({ ...i, stage: p.statusMap[i.status] ?? 'backlog' })),
   });
 }));

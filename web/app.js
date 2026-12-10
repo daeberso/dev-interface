@@ -87,8 +87,9 @@ async function renderSetup() {
         <div>Claude ${pill(health.claude, 'Ready', 'Sign in with ant or add a key')}</div>
         <div>Salesforce CLI ${pill(health.salesforceCli, 'Installed', 'Not installed')}</div>
         <div>GitHub CLI ${pill(health.github, 'Signed in', 'Run gh auth login')}</div>
-        <div>Jira ${pill(health.jira, 'Connected', 'Add token to .env')}</div>
+        <div>Jira ${pill(health.jira, 'Connected', 'Not connected')}</div>
       </div>
+      ${jiraBox(health.jiraDetail ?? {})}
     </div>
     <form id="setup-form" class="stack">
       <div class="card stack">
@@ -124,6 +125,7 @@ async function renderSetup() {
     </form>
   </div>`;
 
+  $('#jira-out')?.addEventListener('click', async () => { await api('/api/jira/logout', { method: 'POST' }); renderSetup(); });
   v.querySelectorAll('[data-connect]').forEach((b) =>
     b.addEventListener('click', async () => {
       const env = b.dataset.connect;
@@ -163,6 +165,13 @@ async function renderSetup() {
       $('#save-msg').textContent = err.message;
     }
   });
+}
+
+function jiraBox(j) {
+  if (j.method === 'signin') return `<div class="row"><span class="muted">Signed in to Jira at ${esc(j.site)}</span><button type="button" class="btn small" id="jira-out">Sign out of Jira</button></div>`;
+  if (j.method === 'token') return `<div class="muted small">Jira connected with the API token in .env (${esc(j.site)}).${j.canSignIn ? ' <a href="/api/jira/login">Sign in with Atlassian instead</a>' : ''}</div>`;
+  if (j.canSignIn) return `<div><a class="btn primary" href="/api/jira/login" style="display:inline-flex;align-items:center;text-decoration:none">Sign in to Jira</a></div>`;
+  return `<div class="muted small">To sign in to Jira from here, add an Atlassian app's client ID and secret to .env (see README), or add a Jira API token.</div>`;
 }
 
 function guessStage(s) {
