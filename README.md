@@ -40,10 +40,10 @@ npm install
 cp .env.example .env
 ```
 
-Open `.env` and fill in:
+You can enter everything below from **Project setup, Connections** in the app instead of editing `.env`. The options are:
 
 - Claude access, one of:
-  - **Browser sign-in, no key:** install the `ant` CLI from the Claude Console's "Your own machine" option and run `ant auth login`. Leave `ANTHROPIC_API_KEY` empty.
+  - **Sign in to Claude button, no key:** install the Anthropic CLI (`ant`) from https://github.com/anthropics/anthropic-cli/releases. On Windows without admin rights, unzip it to `%LOCALAPPDATA%\Programs\ant` and the app finds it there. Then press "Sign in to Claude" in Project setup.
   - **API key:** set `ANTHROPIC_API_KEY` from https://console.anthropic.com.
 
   Either way, usage is billed to your Claude Console organization, not to a claude.ai seat.

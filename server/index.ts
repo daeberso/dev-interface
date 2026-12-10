@@ -8,6 +8,7 @@ import * as store from './store.ts';
 import * as sf from './sf.ts';
 import * as jira from './jira.ts';
 import { readSettings, writeSettings } from './settings.ts';
+import * as claude from './claude.ts';
 import { ROLES, ROLE_DEFS, runAgent, ask, type Role } from './agents.ts';
 
 const app = express();
@@ -53,6 +54,23 @@ app.get('/api/settings', (_req, res) => res.json(readSettings()));
 app.post('/api/settings', wrap(async (req, res) => {
   await writeSettings(req.body ?? {});
   res.json(readSettings());
+}));
+
+app.get('/api/claude/status', wrap(async (_req, res) => {
+  const [installed, signin] = await Promise.all([claude.antInstalled(), claude.antSignedIn()]);
+  res.json({ antInstalled: installed, signedIn: signin.signedIn, keySaved: Boolean(process.env.ANTHROPIC_API_KEY) });
+}));
+
+app.post('/api/claude/login', wrap(async (_req, res) => {
+  if (!(await claude.antInstalled())) return res.status(400).json({ error: 'The Anthropic CLI (ant) is not installed on this computer yet.' });
+  const r = await claude.antLogin();
+  if (!r.ok) return res.status(400).json({ error: r.message });
+  res.json(r);
+}));
+
+app.post('/api/claude/logout', wrap(async (_req, res) => {
+  await claude.antLogout();
+  res.json({ ok: true });
 }));
 
 app.post('/api/claude/check', wrap(async (_req, res) => {

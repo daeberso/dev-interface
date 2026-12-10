@@ -66,9 +66,10 @@ async function renderSetup() {
   const p = project();
   const v = $('#view');
   v.innerHTML = '<div class="card muted">Checking what is connected…</div>';
-  const [health, settings, orgs, statuses] = await Promise.all([
+  const [health, settings, claudeSt, orgs, statuses] = await Promise.all([
     api('/api/health').catch(() => ({})),
     api('/api/settings').catch(() => ({})),
+    api('/api/claude/status').catch(() => ({})),
     api('/api/orgs').catch(() => []),
     p ? api(`/api/projects/${p.id}/jira-statuses`).catch(() => []) : Promise.resolve([]),
   ]);
@@ -88,10 +89,16 @@ async function renderSetup() {
       <div class="two">
         <div class="stack" style="gap:10px">
           <div class="row"><b>Claude</b> ${pill(health.claude, 'Ready', 'Not connected')}</div>
-          <div class="field"><label for="s-anthropic">Anthropic API key</label>
-            <input id="s-anthropic" type="password" autocomplete="off" placeholder="${settings.ANTHROPIC_API_KEY?.set ? 'A key is saved. Type a new one to replace it.' : 'sk-ant-…'}">
-            <span class="hint">From the Claude Console under API keys. You can instead sign in once with <code>ant auth login</code> and leave this empty. Both are billed as API usage.</span></div>
-          <div class="row"><button type="button" class="btn small primary" id="save-claude">Save key</button><button type="button" class="btn small" id="check-claude">Check connection</button><span id="claude-msg" class="small muted"></span></div>
+          ${claudeBox(claudeSt)}
+          <div class="row"><button type="button" class="btn small" id="check-claude">Check connection</button><span id="claude-msg" class="small muted"></span></div>
+          <details ${claudeSt.keySaved ? 'open' : ''}><summary>Use an API key instead</summary>
+            <div class="stack" style="gap:10px;margin-top:10px">
+              <div class="field"><label for="s-anthropic">Anthropic API key</label>
+                <input id="s-anthropic" type="password" autocomplete="off" placeholder="${claudeSt.keySaved ? 'A key is saved. Type a new one to replace it.' : 'sk-ant-…'}">
+                <span class="hint">From the Claude Console under API keys. A saved key is used instead of the sign-in.</span></div>
+              <div class="row"><button type="button" class="btn small primary" id="save-claude">Save key</button>${claudeSt.keySaved ? '<button type="button" class="btn small" id="remove-claude">Remove saved key</button>' : ''}</div>
+            </div>
+          </details>
         </div>
         <div class="stack" style="gap:10px">
           <div class="row"><b>Jira</b> ${pill(health.jira, 'Connected', 'Not connected')}</div>
@@ -155,6 +162,14 @@ async function renderSetup() {
     await api('/api/settings', { method: 'POST', body: { ANTHROPIC_API_KEY: key } });
     renderSetup();
   });
+  $('#claude-in')?.addEventListener('click', async () => {
+    $('#claude-in').disabled = true;
+    $('#claude-msg').textContent = 'Finish signing in on the page that just opened in your browser…';
+    try { await api('/api/claude/login', { method: 'POST' }); renderSetup(); }
+    catch (e) { $('#claude-msg').textContent = e.message; $('#claude-in').disabled = false; }
+  });
+  $('#claude-out')?.addEventListener('click', async () => { await api('/api/claude/logout', { method: 'POST' }); renderSetup(); });
+  $('#remove-claude')?.addEventListener('click', async () => { await api('/api/settings', { method: 'POST', body: { ANTHROPIC_API_KEY: '' } }); renderSetup(); });
   $('#check-claude').addEventListener('click', async () => {
     $('#claude-msg').textContent = 'Checking…';
     try { const r = await api('/api/claude/check', { method: 'POST' }); $('#claude-msg').textContent = r.ok ? 'Claude answered. You are connected.' : `Unexpected reply: ${r.reply}`; }
@@ -166,6 +181,13 @@ async function renderSetup() {
     if ($('#s-jtoken').value.trim()) body.JIRA_API_TOKEN = $('#s-jtoken').value;
     try { await api('/api/settings', { method: 'POST', body }); renderSetup(); }
     catch (e) { $('#jira-msg').textContent = e.message; }
+  });
+  $('#copy-cb')?.addEventListener('click', () => navigator.clipboard.writeText(`${location.origin}/api/jira/callback`));
+  $('#save-oauth')?.addEventListener('click', async () => {
+    const id = $('#q-cid').value.trim(), secret = $('#q-csec').value.trim();
+    if (!id || !secret) { $('#oauth-msg').textContent = 'Paste both the Client ID and the Secret.'; return; }
+    try { await api('/api/settings', { method: 'POST', body: { ATLASSIAN_CLIENT_ID: id, ATLASSIAN_CLIENT_SECRET: secret } }); location.href = '/api/jira/login'; }
+    catch (e) { $('#oauth-msg').textContent = e.message; }
   });
   $('#jira-out')?.addEventListener('click', async () => { await api('/api/jira/logout', { method: 'POST' }); renderSetup(); });
   v.querySelectorAll('[data-connect]').forEach((b) =>
@@ -209,11 +231,29 @@ async function renderSetup() {
   });
 }
 
+function claudeBox(c) {
+  if (c.signedIn) return `<div class="row"><span class="muted">Signed in to Claude with your Console account.${c.keySaved ? ' A saved API key is also set and takes priority.' : ''}</span><button type="button" class="btn small" id="claude-out">Sign out</button></div>`;
+  if (c.antInstalled) return `<div class="stack" style="gap:6px"><div><button type="button" class="btn primary" id="claude-in">Sign in to Claude</button></div><span class="small muted">Opens the Claude Console sign-in in your browser. No key needed. Usage is billed to your Console organization.</span></div>`;
+  return `<div class="small muted">To use the Sign in to Claude button, install the Anthropic CLI (ant) on this computer (see the README). Or use an API key below.</div>`;
+}
+
 function jiraBox(j) {
   if (j.method === 'signin') return `<div class="row"><span class="muted">Signed in to Jira at ${esc(j.site)}</span><button type="button" class="btn small" id="jira-out">Sign out of Jira</button></div>`;
   if (j.method === 'token') return `<div class="muted small">Jira connected with the API token in .env (${esc(j.site)}).${j.canSignIn ? ' <a href="/api/jira/login">Sign in with Atlassian instead</a>' : ''}</div>`;
-  if (j.canSignIn) return `<div><a class="btn primary" href="/api/jira/login" style="display:inline-flex;align-items:center;text-decoration:none">Sign in to Jira</a></div>`;
-  return `<div class="muted small">Open Jira settings below to set up the Sign in to Jira button, or to use an API token.</div>`;
+  if (j.canSignIn) return `<div class="stack" style="gap:6px"><div><a class="btn primary" href="/api/jira/login" style="display:inline-flex;align-items:center;text-decoration:none">Sign in to Jira</a></div><span class="small muted">Opens the Atlassian sign-in page. Each person signs in with their own account.</span></div>`;
+  const cb = `${location.origin}/api/jira/callback`;
+  return `<div class="stack" style="gap:8px">
+    <div class="small">Atlassian only allows sign-in for registered apps, so this needs a one-time setup (about 5 minutes). After that it's one click for everyone.</div>
+    <ol class="small" style="margin:0;padding-left:20px;line-height:1.6">
+      <li><a href="https://developer.atlassian.com/console/myapps/create-3lo-app/" target="_blank" rel="noopener">Create an OAuth 2.0 app</a> named "Dev Interface".</li>
+      <li>In <b>Permissions</b>, add <b>Jira API</b> and turn on <code>read:jira-work</code>, <code>write:jira-work</code> and <code>read:jira-user</code>.</li>
+      <li>In <b>Authorization</b>, paste this callback URL: <code>${esc(cb)}</code> <button type="button" class="btn small" id="copy-cb">Copy</button></li>
+      <li>In <b>Settings</b>, copy the Client ID and Secret into the fields below and save.</li>
+    </ol>
+    <div class="field"><label for="q-cid">Client ID</label><input id="q-cid"></div>
+    <div class="field"><label for="q-csec">Secret</label><input id="q-csec" type="password" autocomplete="off"></div>
+    <div class="row"><button type="button" class="btn small primary" id="save-oauth">Save and sign in to Jira</button><span id="oauth-msg" class="small muted"></span></div>
+  </div>`;
 }
 
 function guessStage(s) {
