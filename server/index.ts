@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import * as store from './store.ts';
 import * as sf from './sf.ts';
 import * as jira from './jira.ts';
+import { readSettings, writeSettings } from './settings.ts';
 import { ROLES, ROLE_DEFS, runAgent, ask, type Role } from './agents.ts';
 
 const app = express();
@@ -44,6 +45,20 @@ app.get('/api/health', wrap(async (_req, res) => {
     jira: jira.jiraConfigured(),
     jiraDetail: jira.jiraStatus(),
   });
+}));
+
+// ---- Settings entered from the app ----------------------------------------------
+app.get('/api/settings', (_req, res) => res.json(readSettings()));
+
+app.post('/api/settings', wrap(async (req, res) => {
+  await writeSettings(req.body ?? {});
+  res.json(readSettings());
+}));
+
+app.post('/api/claude/check', wrap(async (_req, res) => {
+  if (!claudeSignedIn()) return res.status(400).json({ error: 'No Claude key or sign-in found yet.' });
+  const reply = await ask('Reply with the single word OK.');
+  res.json({ ok: /ok/i.test(reply), reply: reply.slice(0, 200) });
 }));
 
 // ---- Jira sign-in (Atlassian OAuth) ---------------------------------------------
@@ -200,5 +215,8 @@ app.post('/api/projects/:id/agents/:role/messages', wrap(async (req, res) => {
 
 app.get(/^\/(?!api\/).*/, (_req, res) => res.sendFile(path.join(webDir, 'index.html')));
 
+// Listens only on this computer by default, because the settings page can change keys.
+// Set HOST=0.0.0.0 when running in a container behind a sign-in.
 const port = Number(process.env.PORT ?? 4100);
-app.listen(port, () => console.log(`Dev Interface is running at http://localhost:${port}`));
+const host = process.env.HOST ?? '127.0.0.1';
+app.listen(port, host, () => console.log(`Dev Interface is running at http://localhost:${port}`));

@@ -17,7 +17,7 @@ COPY server ./server
 COPY web ./web
 COPY tsconfig.json ./
 
-ENV PORT=4100 DATA_DIR=/app/data SF_DISABLE_TELEMETRY=true
+ENV PORT=4100 HOST=0.0.0.0 DATA_DIR=/app/data SF_DISABLE_TELEMETRY=true
 VOLUME ["/app/data", "/workspace"]
 EXPOSE 4100
 CMD ["npx", "tsx", "server/index.ts"]

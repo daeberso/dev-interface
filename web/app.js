@@ -66,8 +66,9 @@ async function renderSetup() {
   const p = project();
   const v = $('#view');
   v.innerHTML = '<div class="card muted">Checking what is connected…</div>';
-  const [health, orgs, statuses] = await Promise.all([
+  const [health, settings, orgs, statuses] = await Promise.all([
     api('/api/health').catch(() => ({})),
+    api('/api/settings').catch(() => ({})),
     api('/api/orgs').catch(() => []),
     p ? api(`/api/projects/${p.id}/jira-statuses`).catch(() => []) : Promise.resolve([]),
   ]);
@@ -82,14 +83,37 @@ async function renderSetup() {
   v.innerHTML = `
   <div class="stack">
     <div class="card stack">
-      <h2>This computer</h2>
+      <h2>Connections</h2>
+      <p class="muted" style="margin:0">These apply to every project on this computer. Keys are saved on this computer in the app's .env file and are never shown again.</p>
+      <div class="two">
+        <div class="stack" style="gap:10px">
+          <div class="row"><b>Claude</b> ${pill(health.claude, 'Ready', 'Not connected')}</div>
+          <div class="field"><label for="s-anthropic">Anthropic API key</label>
+            <input id="s-anthropic" type="password" autocomplete="off" placeholder="${settings.ANTHROPIC_API_KEY?.set ? 'A key is saved. Type a new one to replace it.' : 'sk-ant-…'}">
+            <span class="hint">From the Claude Console under API keys. You can instead sign in once with <code>ant auth login</code> and leave this empty. Both are billed as API usage.</span></div>
+          <div class="row"><button type="button" class="btn small primary" id="save-claude">Save key</button><button type="button" class="btn small" id="check-claude">Check connection</button><span id="claude-msg" class="small muted"></span></div>
+        </div>
+        <div class="stack" style="gap:10px">
+          <div class="row"><b>Jira</b> ${pill(health.jira, 'Connected', 'Not connected')}</div>
+          ${jiraBox(health.jiraDetail ?? {})}
+          <details><summary>Jira settings</summary>
+            <div class="stack" style="gap:10px;margin-top:10px">
+              <div class="field"><label for="s-jurl">Jira site</label><input id="s-jurl" value="${esc(settings.JIRA_BASE_URL?.value)}" placeholder="https://your-company.atlassian.net"></div>
+              <p class="small muted" style="margin:0">For the Sign in to Jira button, register an app once (see the README) and paste its details:</p>
+              <div class="field"><label for="s-cid">Atlassian app client ID</label><input id="s-cid" value="${esc(settings.ATLASSIAN_CLIENT_ID?.value)}"></div>
+              <div class="field"><label for="s-csec">Atlassian app secret</label><input id="s-csec" type="password" autocomplete="off" placeholder="${settings.ATLASSIAN_CLIENT_SECRET?.set ? 'Saved. Type to replace.' : ''}"></div>
+              <p class="small muted" style="margin:0">Or use an API token instead of signing in:</p>
+              <div class="field"><label for="s-jemail">Jira email</label><input id="s-jemail" value="${esc(settings.JIRA_EMAIL?.value)}"></div>
+              <div class="field"><label for="s-jtoken">Jira API token</label><input id="s-jtoken" type="password" autocomplete="off" placeholder="${settings.JIRA_API_TOKEN?.set ? 'Saved. Type to replace.' : ''}"></div>
+              <div class="row"><button type="button" class="btn small primary" id="save-jira">Save Jira settings</button><span id="jira-msg" class="small muted"></span></div>
+            </div>
+          </details>
+        </div>
+      </div>
       <div class="grid">
-        <div>Claude ${pill(health.claude, 'Ready', 'Sign in with ant or add a key')}</div>
         <div>Salesforce CLI ${pill(health.salesforceCli, 'Installed', 'Not installed')}</div>
         <div>GitHub CLI ${pill(health.github, 'Signed in', 'Run gh auth login')}</div>
-        <div>Jira ${pill(health.jira, 'Connected', 'Not connected')}</div>
       </div>
-      ${jiraBox(health.jiraDetail ?? {})}
     </div>
     <form id="setup-form" class="stack">
       <div class="card stack">
@@ -125,6 +149,24 @@ async function renderSetup() {
     </form>
   </div>`;
 
+  $('#save-claude').addEventListener('click', async () => {
+    const key = $('#s-anthropic').value.trim();
+    if (!key) { $('#claude-msg').textContent = 'Type a key first.'; return; }
+    await api('/api/settings', { method: 'POST', body: { ANTHROPIC_API_KEY: key } });
+    renderSetup();
+  });
+  $('#check-claude').addEventListener('click', async () => {
+    $('#claude-msg').textContent = 'Checking…';
+    try { const r = await api('/api/claude/check', { method: 'POST' }); $('#claude-msg').textContent = r.ok ? 'Claude answered. You are connected.' : `Unexpected reply: ${r.reply}`; }
+    catch (e) { $('#claude-msg').textContent = e.message; }
+  });
+  $('#save-jira').addEventListener('click', async () => {
+    const body = { JIRA_BASE_URL: $('#s-jurl').value, ATLASSIAN_CLIENT_ID: $('#s-cid').value, JIRA_EMAIL: $('#s-jemail').value };
+    if ($('#s-csec').value.trim()) body.ATLASSIAN_CLIENT_SECRET = $('#s-csec').value;
+    if ($('#s-jtoken').value.trim()) body.JIRA_API_TOKEN = $('#s-jtoken').value;
+    try { await api('/api/settings', { method: 'POST', body }); renderSetup(); }
+    catch (e) { $('#jira-msg').textContent = e.message; }
+  });
   $('#jira-out')?.addEventListener('click', async () => { await api('/api/jira/logout', { method: 'POST' }); renderSetup(); });
   v.querySelectorAll('[data-connect]').forEach((b) =>
     b.addEventListener('click', async () => {
@@ -171,7 +213,7 @@ function jiraBox(j) {
   if (j.method === 'signin') return `<div class="row"><span class="muted">Signed in to Jira at ${esc(j.site)}</span><button type="button" class="btn small" id="jira-out">Sign out of Jira</button></div>`;
   if (j.method === 'token') return `<div class="muted small">Jira connected with the API token in .env (${esc(j.site)}).${j.canSignIn ? ' <a href="/api/jira/login">Sign in with Atlassian instead</a>' : ''}</div>`;
   if (j.canSignIn) return `<div><a class="btn primary" href="/api/jira/login" style="display:inline-flex;align-items:center;text-decoration:none">Sign in to Jira</a></div>`;
-  return `<div class="muted small">To sign in to Jira from here, add an Atlassian app's client ID and secret to .env (see README), or add a Jira API token.</div>`;
+  return `<div class="muted small">Open Jira settings below to set up the Sign in to Jira button, or to use an API token.</div>`;
 }
 
 function guessStage(s) {
